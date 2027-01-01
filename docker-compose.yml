@@ -1,7 +1,7 @@
 services:
   # S3-compatible storage
   garage:
-    image: dxflrs/garage:v2.0.0
+    image: &garage-image dxflrs/garage:v2.0.0
     container_name: tiernow-garage
     ports:
       - "3900:3900" 
@@ -15,6 +15,24 @@ services:
       - GARAGE_LISTEN_ADDR=0.0.0.0:3900
       - GARAGE_DATA_DIR=/var/lib/garage/data
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  garage-init:
+    build:
+      context: ./garage
+      args:
+        GARAGE_IMAGE: *garage-image
+    depends_on:
+      garage:
+        condition: service_healthy
+    volumes:
+      - ./garage/garage.toml:/etc/garage.toml:ro
+      - ./garage/meta:/var/lib/garage/meta:ro
+      - garage-credentials:/credentials
 
   backend:
     build:
@@ -25,13 +43,19 @@ services:
       - "5452:5452"
     volumes:
       - ./backend:/app
-    environment:
-      - GARAGE_KEY_ID=${GARAGE_KEY_ID} # From .env file
-      - GARAGE_SECRET_KEY=${GARAGE_SECRET_KEY} # From .env file
+      - garage-credentials:/credentials:ro
     depends_on:
-      - garage
+      garage-init:
+        condition: service_completed_successfully
     working_dir: /app
-    command: sh -c "go mod tidy && fresh" # Use 'fresh' for hot reload
+    command:
+      - sh
+      - -ec
+      - |
+        read -r GARAGE_KEY_ID GARAGE_SECRET_KEY < /credentials/garage
+        export GARAGE_KEY_ID GARAGE_SECRET_KEY
+        go mod tidy
+        exec fresh
     restart: on-failure
 
   frontend:
@@ -63,3 +87,6 @@ services:
 
 networks:
   default:
+
+volumes:
+  garage-credentials:
